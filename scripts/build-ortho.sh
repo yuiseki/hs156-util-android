@@ -16,6 +16,9 @@
 #     FAST=1            簡易・低解像度 (動作確認向け)
 #     IGNORE_GSD=1      --ignore-gsd を付ける (★スケールが信頼できる時だけ。弱基線では
 #                       出力範囲が暴走し OOM するので既定 OFF)
+#     AUTO_BOUNDARY=0   --auto-boundary を無効化 (既定 ON。カメラGPSから境界を作り遠方の
+#                       ゴミ点を捨てる=範囲暴走を抑える)
+#     PC_FILTER=N       点群の外れ値除去の強さ (小さいほど積極的。既定 2、0 で無効)
 #     ODM_MEM=64g       コンテナのメモリ上限 (既定: docker 利用可能メモリの ~85%)。
 #                       上限を課すことで暴走時もコンテナだけ死にホストは無事になる
 #     INCLUDE_NOFIX=1   GPS タグ無し(fix未確立)の写真も含める
@@ -69,6 +72,14 @@ fi
 if [ "${IGNORE_GSD:-0}" = "1" ]; then
   PIPELINE_ARGS="${PIPELINE_ARGS} --ignore-gsd"
 fi
+
+# --auto-boundary (既定 ON): カメラ GPS から境界を作り、遠方に飛んだゴミ点を範囲外として捨てる。
+# 弱基線で再構成範囲が暴走 (テラpx 化) するのを直接抑える。AUTO_BOUNDARY=0 で無効化。
+if [ "${AUTO_BOUNDARY:-1}" = "1" ]; then
+  PIPELINE_ARGS="${PIPELINE_ARGS} --auto-boundary"
+fi
+# 統計的外れ値除去を既定より強める (小さいほど積極的に除去。ODM 既定 5 → 2)。PC_FILTER=0 で無効。
+PIPELINE_ARGS="${PIPELINE_ARGS} --pc-filter ${PC_FILTER:-2}"
 
 # --- メモリ上限 (再発防止): コンテナにメモリ/スワップ上限を課す ---
 # 暴走しても殺されるのはコンテナだけ (exit 137) でホストは無事 → SSH も生き残り復旧可能。

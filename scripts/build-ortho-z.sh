@@ -63,6 +63,8 @@ build_pipeline_args() {
     args="--skip-3dmodel --pc-quality high --feature-quality ultra --orthophoto-resolution 1 --gps-accuracy ${ga} --min-num-features ${mf}"
   fi
   [ "${IGNORE_GSD:-0}" = "1" ] && args="${args} --ignore-gsd"
+  [ "${AUTO_BOUNDARY:-1}" = "1" ] && args="${args} --auto-boundary"
+  args="${args} --pc-filter ${PC_FILTER:-2}"
   echo "${args} ${ODM_ARGS:-}"
 }
 
