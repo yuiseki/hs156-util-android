@@ -108,27 +108,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runPing()
     }
 
-    /** PING 画面: Wi-Fi へ bind してから 192.168.0.1:8060 に疎通確認。成功で CAPTURE へ。 */
+    /**
+     * PING 画面: Wi-Fi へ bind してから 192.168.0.1:8060 に疎通確認。成功で CAPTURE へ。
+     *
+     * 接続直後は bind 用の Network 取得や L3 経路がまだ整わず 1 回目が失敗しがちなので、
+     * 短間隔で自動リトライし、全部ダメな時だけエラーを出す。
+     */
     fun runPing() {
         Log.i(TAG, "runPing: 疎通確認開始")
         _state.update { it.copy(pinging = true, pingOk = false, pingError = null) }
         viewModelScope.launch(Dispatchers.IO) {
-            val bound = wifiBinder.bindProcessToWifi()
-            if (!bound) {
-                _state.update {
-                    it.copy(pinging = false, pingError = "Wi-Fi へのバインドに失敗 (接続を確認してください)")
+            var lastErr = "Wi-Fi 接続を確認中…"
+            repeat(PING_ATTEMPTS) { attempt ->
+                if (!coroutineContext.isActive) return@launch
+                if (!wifiBinder.bindProcessToWifi()) {
+                    lastErr = "Wi-Fi への bind 待ち (接続直後で準備中)"
+                    Log.d(TAG, "runPing[${attempt + 1}/$PING_ATTEMPTS]: bind 未完了、待機")
+                } else if (wifiBinder.probe(Hs156Protocol.DRONE_IP, Hs156Protocol.CMD_PORT, timeoutMs = 2000)) {
+                    Log.i(TAG, "runPing: 疎通 OK (${attempt + 1} 回目) -> 撮影画面へ、GPS 受信開始")
+                    _state.update { it.copy(pinging = false, pingOk = true, stage = Stage.CAPTURE) }
+                    startGpsLoop()
+                    return@launch
+                } else {
+                    lastErr = "192.168.0.1:${Hs156Protocol.CMD_PORT} に到達できません"
+                    Log.d(TAG, "runPing[${attempt + 1}/$PING_ATTEMPTS]: probe 失敗")
                 }
-                return@launch
+                delay(1500)
             }
-            val ok = wifiBinder.probe(Hs156Protocol.DRONE_IP, Hs156Protocol.CMD_PORT, timeoutMs = 3000)
-            if (ok) {
-                Log.i(TAG, "runPing: 疎通 OK -> 撮影画面へ、GPS 受信開始")
-                _state.update { it.copy(pinging = false, pingOk = true, stage = Stage.CAPTURE) }
-                startGpsLoop()
-            } else {
-                _state.update {
-                    it.copy(pinging = false, pingError = "192.168.0.1:${Hs156Protocol.CMD_PORT} に到達できません")
-                }
+            Log.w(TAG, "runPing: $PING_ATTEMPTS 回試行しても疎通せず")
+            _state.update {
+                it.copy(pinging = false, pingError = "$lastErr (自動リトライ ${PING_ATTEMPTS} 回失敗)")
             }
         }
     }
@@ -290,6 +299,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val TAG = "HS156"
         private const val MIN_SATS = 10
+        private const val PING_ATTEMPTS = 12 // 約 1.5s 間隔 → 最大 ~18s 自動リトライ
         private const val MAX_LOG = 100
         private val logTimeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
         private val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US) // 端末ローカル(JST)
