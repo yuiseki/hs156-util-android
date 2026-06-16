@@ -46,6 +46,8 @@ data class UiState(
     val countdown: Int = 0,
     val photoCount: Int = 0,
     val sessionLabel: String? = null,
+    val reLogging: Boolean = false,
+    val rawAttitude: String? = null, // 0x588b 姿勢 RE 用の生バイト表示
     val log: List<LogEntry> = emptyList(),
 )
 
@@ -63,6 +65,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 現在の撮影セッションのディレクトリ (Pictures/yyyy-MM-dd/NNN)。null = 撮影していない。 */
     private var sessionDir: File? = null
+
+    /** 姿勢 RE: 0x588b 生フレームの記録先 (null = 記録 OFF)。 */
+    private var reLogFile: File? = null
+    private var lastRawTs = 0L
+
+    /** 最新の 0x588b 生 18 バイト (撮影ごとに姿勢を記録するためのスナップショット)。 */
+    @Volatile
+    private var latestRaw588b: ByteArray? = null
+
+    /** GPS fix 状態の前回値 (取得/喪失の遷移を検出して振動で知らせる)。null = 未判定。 */
+    private var lastFix: Boolean? = null
 
     init {
         wifiBinder.startMonitoring()
@@ -163,15 +176,81 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startGpsLoop() {
         if (gpsJob?.isActive == true) return
+        lastFix = null // 再入場時に前回の fix 状態で誤って鳴らさない
         gpsJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                droneClient.runGpsLoop { sample ->
-                    _state.update { it.copy(gps = sample) }
-                }
+                droneClient.runGpsLoop(
+                    onSample = { sample ->
+                        _state.update { it.copy(gps = sample) }
+                        onFixChanged(sample.hasFix(MIN_SATS))
+                    },
+                    onRaw588b = { raw -> onRaw588b(raw) },
+                )
             }.onFailure { e ->
                 appendLog("GPS 受信エラー: ${e.message}", ok = false)
             }
         }
+    }
+
+    /** GPS fix の遷移を振動で知らせる: 取得=ブーッ(長め) / 喪失=ブブブッ(3回)。 */
+    private fun onFixChanged(cur: Boolean) {
+        val prev = lastFix
+        lastFix = cur
+        if (prev == null || prev == cur) return // 初回は鳴らさない / 変化なしは無視
+        if (cur) {
+            feedback.longBuzz()
+            Log.i(TAG, "GPS fix 取得 -> ブーッ")
+        } else {
+            feedback.pulses(3)
+            Log.i(TAG, "GPS fix 喪失 -> ブブブッ")
+        }
+    }
+
+    /** 姿勢 RE: 0x588b 生フレーム。最新値を保持し、記録 ON ならファイルに追記、表示も更新(間引き)。 */
+    private fun onRaw588b(raw: ByteArray) {
+        latestRaw588b = raw
+        reLogFile?.let { f ->
+            val hex = raw.joinToString("") { "%02x".format(it) }
+            runCatching { f.appendText("${System.currentTimeMillis()} $hex\n") }
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastRawTs >= 200) { // 表示/ログは ~5Hz に間引き
+            lastRawTs = now
+            fun u(i: Int) = raw[i].toInt() and 0xFF
+            // 姿勢候補: b[3]/b[5]=180固定(水平基準?=pitch/roll?), b[8]=コンパス。傾けて観察する
+            val s = "b3=${u(3)} b4=${u(4)} b5=${u(5)} b6=${u(6)} b8=${u(8)} b9=${u(9)} b15=${u(15)}"
+            _state.update { it.copy(rawAttitude = s) }
+            Log.d(TAG, "588b $s  hex=${raw.joinToString("") { "%02x".format(it) }}")
+        }
+    }
+
+    /** 撮影 1 枚ぶんの姿勢(0x588b 生バイト)を attitude.csv に追記する。 */
+    private fun writeAttitudeRow(dir: File, photo: File, gps: Hs156Protocol.GpsSample) {
+        val raw = latestRaw588b
+        fun b(i: Int) = raw?.let { it[i].toInt() and 0xFF }?.toString() ?: ""
+        val hex = raw?.joinToString("") { "%02x".format(it) } ?: ""
+        val row = listOf(
+            photo.name, System.currentTimeMillis().toString(),
+            gps.lat?.toString() ?: "", gps.lon?.toString() ?: "",
+            gps.sats.toString(), if (gps.fix) "1" else "0",
+            b(3), b(4), b(5), b(6), b(8), b(9), b(15), hex,
+        ).joinToString(",")
+        runCatching { File(dir, "attitude.csv").appendText("$row\n") }
+    }
+
+    fun setReLogging(v: Boolean) {
+        reLogFile = if (v) {
+            val app = getApplication<Application>()
+            val dir = File(app.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: app.filesDir, "_re_telemetry")
+            dir.mkdirs()
+            File(dir, "588b_${dateFmt.format(Date())}_${sessionTsFmt.format(Date()).substringAfter(' ').replace(":", "")}.log").apply {
+                appendText("# ts_ms hex(0x588b 18B)  / 機体を既知の姿勢に傾けて記録\n")
+            }
+        } else {
+            null
+        }
+        Log.i(TAG, "setReLogging=$v file=${reLogFile?.name}")
+        _state.update { it.copy(reLogging = v) }
     }
 
     fun setInterval(interval: CaptureInterval) {
@@ -194,6 +273,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val label = "${dir.parentFile?.name}/${dir.name}"
         val interval = _state.value.interval
         sessionLine("=== セッション開始 === interval=${interval.label} dir=$label")
+        // 撮影ごとの姿勢を後段で除外できるよう CSV を用意 (全姿勢で撮り、閾値は後で調整する方針)
+        runCatching {
+            File(dir, "attitude.csv").writeText(
+                "file,epoch_ms,lat,lon,sats,fix,b3,b4,b5,b6,b8,b9,b15,raw588b_hex\n",
+            )
+        }
         _state.update { it.copy(capturing = true, photoCount = 0, sessionLabel = label) }
         captureJob = viewModelScope.launch(Dispatchers.IO) {
             val synced = droneClient.timeSync()
@@ -210,6 +295,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 when (val r = droneClient.takePhoto(dir, gps, MIN_SATS)) {
                     is DroneClient.PhotoResult.Saved -> {
                         _state.update { it.copy(photoCount = it.photoCount + 1) }
+                        writeAttitudeRow(dir, r.file, gps)
                         val tag = if (r.tagged) {
                             "GPS タグ付き (lat=${fmt(gps.lat)} lon=${fmt(gps.lon)} sats=${gps.sats})"
                         } else {

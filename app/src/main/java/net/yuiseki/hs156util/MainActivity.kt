@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onSelectInterval = vm::setInterval,
                             onToggleSkipNoFix = vm::setSkipWhenNoFix,
+                            onToggleReLog = vm::setReLogging,
                             onToggleCapture = vm::toggleCapture,
                             onBack = vm::backToWifi,
                         )

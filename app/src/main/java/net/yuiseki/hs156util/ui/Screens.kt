@@ -142,6 +142,7 @@ fun CaptureScreen(
     state: UiState,
     onSelectInterval: (CaptureInterval) -> Unit,
     onToggleSkipNoFix: (Boolean) -> Unit,
+    onToggleReLog: (Boolean) -> Unit,
     onToggleCapture: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -164,6 +165,23 @@ fun CaptureScreen(
             Text("fix 無しは撮影をスキップ")
         }
         CaptureControl(state, onToggleCapture)
+
+        // 姿勢 RE (デバッグ) 表示系は一旦コメントアウト。裏側のロガー/attitude.csv は維持。
+        // 再開時はこのブロックを有効化する。
+        /*
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Switch(checked = state.reLogging, onCheckedChange = onToggleReLog)
+            Text("RE: 0x588b 記録")
+        }
+        if (state.rawAttitude != null) {
+            Text(
+                state.rawAttitude,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                color = WarnAmber,
+            )
+        }
+        */
 
         val sessionText = if (state.capturing && state.sessionLabel != null) {
             "セッション ${state.sessionLabel} : ${state.photoCount} 枚"

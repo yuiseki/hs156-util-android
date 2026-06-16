@@ -1,17 +1,17 @@
 package net.yuiseki.hs156util
 
 import android.content.Context
-import android.media.MediaActionSound
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 
 /**
- * 撮影カウントダウンの触覚・聴覚フィードバック。
+ * 撮影カウントダウン等の触覚フィードバック。
  *
  * - [pulses] n: 短い振動を n 回 (3秒前=ブブブッ / 2秒前=ブブッ / 1秒前=ブッ)
- * - [shutter]: ブッ 1 回 + 端末標準のシャッター音 (撮影の瞬間)
+ * - [longBuzz]: 長め 1 回 (GPS fix 取得時のブーッ)
+ * - [shutter]: 撮影の瞬間のブッ 1 回
  */
 class Feedback(context: Context) {
 
@@ -23,8 +23,6 @@ class Feedback(context: Context) {
             context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
     }
-
-    private val sound = MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) }
 
     /** 短い振動を n 回。on/off のタイミングパターンで全機種で安定動作。 */
     fun pulses(n: Int) {
@@ -43,13 +41,19 @@ class Feedback(context: Context) {
         v.vibrate(VibrationEffect.createWaveform(pattern.toLongArray(), -1))
     }
 
-    /** 撮影の瞬間: ブッ + シャッター音。 */
+    /** 長め 1 回の振動 (例: GPS fix 取得時のブーッ)。 */
+    fun longBuzz(durationMs: Long = 500L) {
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        v.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, durationMs), -1))
+    }
+
+    /** 撮影の瞬間: ブッ 1 回 (音は鳴らさない)。 */
     fun shutter() {
         pulses(1)
-        sound.play(MediaActionSound.SHUTTER_CLICK)
     }
 
     fun release() {
-        runCatching { sound.release() }
+        // 解放するリソースは無し (将来用に保持)
     }
 }

@@ -29,8 +29,12 @@ class DroneClient {
     /**
      * GPS 受信ループ。コルーチンがキャンセルされるまで回り続ける。
      * @param onSample テレメトリ更新ごとに最新 [Hs156Protocol.GpsSample] を渡す。
+     * @param onRaw588b 0x588b 姿勢フレームの生バイト(18B)を毎回渡す (姿勢 RE 用、null可)。
      */
-    suspend fun runGpsLoop(onSample: (Hs156Protocol.GpsSample) -> Unit) {
+    suspend fun runGpsLoop(
+        onSample: (Hs156Protocol.GpsSample) -> Unit,
+        onRaw588b: ((ByteArray) -> Unit)? = null,
+    ) {
         val dest = InetSocketAddress(Hs156Protocol.DRONE_IP, Hs156Protocol.UDP_PORT)
         DatagramSocket().use { sock ->
             sock.soTimeout = 56 // ~1/18s。recv で待ちすぎず keepalive 送信を回す
@@ -63,6 +67,12 @@ class DroneClient {
                         lastHeartbeat = now
                     }
                     continue
+                }
+                // 0x588b 姿勢フレームの生バイトを RE 用に通知
+                if (onRaw588b != null && rx.length >= 18 &&
+                    (rx.data[0].toInt() and 0xFF) == 0x58 && (rx.data[1].toInt() and 0xFF) == 0x8b
+                ) {
+                    onRaw588b(rx.data.copyOf(18))
                 }
                 val next = Hs156Protocol.decodeTelemetry(rx.data, rx.length, sample)
                 if (next != sample) {
